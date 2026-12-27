@@ -121,6 +121,12 @@ TEST_TRANSITION(chat_02, "Pacific/Chatham", 1821880800, "+1345", 49500, 1)
 TEST_TRANSITION(chat_03, "Pacific/Chatham", 1821880801, "+1345", 49500, 1)
 
 
+// Years after 2147483647, DST has to start and end on a Sunday
+TEST_TRANSITION(far_01, "Europe/Warsaw", 67767976241139599LL, "CET",  3600, 0)
+TEST_TRANSITION(far_02, "Europe/Warsaw", 67767976241139600LL, "CEST", 7200, 1)
+TEST_TRANSITION(far_03, "Europe/Warsaw", 67767976259283599LL, "CEST", 7200, 1)
+TEST_TRANSITION(far_04, "Europe/Warsaw", 67767976259283600LL, "CET",  3600, 0)
+
 // Ireland has negative DST
 TEST_EXISTS(eire_00, "Europe/Dublin")
 TEST_TRANSITION(eire_01, "Europe/Dublin", 859683599, "GMT",    0, 1)

@@ -419,9 +419,14 @@ static const int month_lengths[2][MONTHS_PER_YEAR] = {
 	{ 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }  // leap year
 };
 
+static const int days_before_month[2][MONTHS_PER_YEAR] = {
+	{ 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 }, // normal year
+	{ 0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335 }  // leap year
+};
+
 /* This function is adapted from the 'localtime.c' function 'transtime' as bundled with the 'tzcode' project
  * from IANA, and is public domain licensed. */
-static timelib_sll calc_transition(timelib_posix_trans_info *psi, timelib_sll year)
+static timelib_sll calc_transition(timelib_posix_trans_info *psi, timelib_sll year, int jan1_dow)
 {
 	int leap_year = timelib_is_leap(year);
 
@@ -445,40 +450,24 @@ static timelib_sll calc_transition(timelib_posix_trans_info *psi, timelib_sll ye
 			 * Mm.n.d - nth "dth day" of month m.
 			 */
 
-			int i, d, m1, yy0, yy1, yy2, dow;
-			timelib_sll value = 0;
+			int month = psi->mwd.month - 1;
+			int i, d;
 
-			/* Use Zeller's Congruence to get day-of-week of first day of
-			 * month. */
-			m1 = (psi->mwd.month + 9) % 12 + 1;
-			yy0 = (psi->mwd.month <= 2) ? (year - 1) : year;
-			yy1 = yy0 / 100;
-			yy2 = yy0 % 100;
-			dow = ((26 * m1 - 2) / 10 + 1 + yy2 + yy2 / 4 + yy1 / 4 - 2 * yy1) % 7;
-			if (dow < 0) {
-				dow += DAYS_PER_WEEK;
-			}
-
-			/* "dow" is the day-of-week of the first day of the month. Get the
-			 * day-of-month (zero-origin) of the first "dow" day of the month. */
-			d = psi->mwd.dow - dow;
+			/* Day-of-month (zero-origin) of the first "dow" day of the month. */
+			d = psi->mwd.dow - (jan1_dow + days_before_month[leap_year][month]) % DAYS_PER_WEEK;
 			if (d < 0) {
 				d += DAYS_PER_WEEK;
 			}
+
+			/* The nth one, where 5 means the last one in the month. */
 			for (i = 1; i < psi->mwd.week; ++i) {
-				if (d + DAYS_PER_WEEK >= month_lengths[leap_year][psi->mwd.month - 1]) {
+				if (d + DAYS_PER_WEEK >= month_lengths[leap_year][month]) {
 					break;
 				}
 				d += DAYS_PER_WEEK;
 			}
 
-			/* "d" is the day-of-month (zero-origin) of the day we want. */
-			value = d * SECS_PER_DAY;
-			for (i = 0; i < psi->mwd.month - 1; ++i) {
-				value += month_lengths[leap_year][i] * SECS_PER_DAY;
-			}
-
-			return value;
+			return (timelib_sll) (days_before_month[leap_year][month] + d) * SECS_PER_DAY;
 		} break;
 	}
 
@@ -511,14 +500,19 @@ void timelib_get_transitions_for_year(timelib_tzinfo *tz, timelib_sll year, time
 	timelib_sll trans_begin; /* Since start of the year */
 	timelib_sll trans_end;
 	timelib_sll year_begin_ts = timelib_ts_at_start_of_year(year);
+	int jan1_dow = (year_begin_ts / SECS_PER_DAY + 4) % DAYS_PER_WEEK; /* 1970-01-01 was a Thursday */
+
+	if (jan1_dow < 0) {
+		jan1_dow += DAYS_PER_WEEK;
+	}
 
 	trans_begin = year_begin_ts;
-	trans_begin += calc_transition(tz->posix_info->dst_begin, year);
+	trans_begin += calc_transition(tz->posix_info->dst_begin, year, jan1_dow);
 	trans_begin += tz->posix_info->dst_begin->hour;
 	trans_begin -= tz->posix_info->std_offset;
 
 	trans_end = year_begin_ts;
-	trans_end += calc_transition(tz->posix_info->dst_end, year);
+	trans_end += calc_transition(tz->posix_info->dst_end, year, jan1_dow);
 	trans_end += tz->posix_info->dst_end->hour;
 	trans_end -= tz->posix_info->dst_offset;
 
@@ -539,9 +533,9 @@ void timelib_get_transitions_for_year(timelib_tzinfo *tz, timelib_sll year, time
 
 ttinfo* timelib_fetch_posix_timezone_offset(timelib_tzinfo *tz, timelib_sll ts, timelib_sll *transition_time)
 {
-	timelib_sll               year;
-	timelib_time              dummy;
-	timelib_posix_transitions transitions = { 0 };
+	timelib_sll               year, month, day;
+	timelib_posix_transitions transitions;
+	timelib_posix_transitions other;
 	size_t            i;
 
 	/* If there is no second (dst_end) information, the UTC offset is valid for the whole year, so no need to
@@ -554,10 +548,38 @@ ttinfo* timelib_fetch_posix_timezone_offset(timelib_tzinfo *tz, timelib_sll ts, 
 	}
 
 	/* Find 'year' (UTC) for 'ts' */
-	timelib_unixtime2gmt(&dummy, ts);
-	year = dummy.y;
+	timelib_unixtime2date(ts, &year, &month, &day);
+
+	/* Most timestamps can be placed with the transitions of 'year' and at most one
+	 * neighbouring year. 'transitions' and 'other' each hold two sorted entries. */
+	transitions.count = 0;
+	other.count = 0;
+	timelib_get_transitions_for_year(tz, year, &transitions);
+	if (ts < transitions.times[0]) {
+		timelib_get_transitions_for_year(tz, year - 1, &other);
+		if (ts >= other.times[1]) {
+			if (transition_time) {
+				*transition_time = other.times[1];
+			}
+			return &(tz->type[other.types[1]]);
+		}
+	} else if (ts < transitions.times[1]) {
+		if (transition_time) {
+			*transition_time = transitions.times[0];
+		}
+		return &(tz->type[transitions.types[0]]);
+	} else {
+		timelib_get_transitions_for_year(tz, year + 1, &other);
+		if (ts < other.times[0]) {
+			if (transition_time) {
+				*transition_time = transitions.times[1];
+			}
+			return &(tz->type[transitions.types[1]]);
+		}
+	}
 
 	/* Calculate transition times for 'year-1', 'year', and 'year+1' */
+	transitions.count = 0;
 	timelib_get_transitions_for_year(tz, year - 1, &transitions);
 	timelib_get_transitions_for_year(tz, year,     &transitions);
 	timelib_get_transitions_for_year(tz, year + 1, &transitions);
